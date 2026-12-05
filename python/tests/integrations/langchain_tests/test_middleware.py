@@ -2426,3 +2426,77 @@ def test_structured_response_is_not_validated_twice(use_async: bool, model_reque
     assert result.structured_response is answer
     assert answer.total_cents == 1250
     assert answer.token.get_secret_value() == "s3cr3t"
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_model_settings_keep_values_that_have_no_json_form(
+    use_async: bool,
+    nemo_relay_middleware: NemoRelayMiddleware,
+    model_request_handler: tuple[Callable[[ModelRequest[Any]], ModelResponse[Any]], dict[str, ModelRequest[Any]]],
+    async_model_request_handler: tuple[
+        Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]], dict[str, ModelRequest[Any]]
+    ],
+) -> None:
+    import datetime
+
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import HumanMessage
+
+    timeout = datetime.timedelta(seconds=30)
+    model_settings = {"timeout": timeout, "stop": ("END",), "temperature": 0.5}
+    request = ModelRequest(
+        model=_mk_mock_model(),
+        messages=[HumanMessage(content="hello")],
+        model_settings=dict(model_settings),
+    )
+
+    if use_async:
+        (async_handler, seen_request) = async_model_request_handler
+        response = asyncio.run(nemo_relay_middleware.awrap_model_call(request, async_handler))
+    else:
+        (handler, seen_request) = model_request_handler
+        response = nemo_relay_middleware.wrap_model_call(request, handler)
+
+    assert response.result[0].content == "done"
+    seen_settings = seen_request["request"].model_settings
+    assert seen_settings == model_settings
+    assert seen_settings["timeout"] is timeout
+    assert type(seen_settings["stop"]) is tuple
+
+
+def test_model_settings_edit_keeps_the_settings_it_leaves_alone(
+    nemo_relay_middleware: NemoRelayMiddleware,
+    model_request_handler: tuple[Callable[[ModelRequest[Any]], ModelResponse[Any]], dict[str, ModelRequest[Any]]],
+) -> None:
+    import datetime
+
+    from langchain.agents.middleware import ModelRequest
+    from langchain_core.messages import HumanMessage
+
+    (handler, seen_request) = model_request_handler
+    timeout = datetime.timedelta(seconds=30)
+    request = ModelRequest(
+        model=_mk_mock_model(),
+        messages=[HumanMessage(content="hello")],
+        model_settings={"timeout": timeout, "temperature": 0.5},
+    )
+
+    def cool_down(
+        _name: str,
+        llm_request: nemo_relay.LLMRequest,
+        annotated: nemo_relay.AnnotatedLLMRequest | None,
+    ) -> nemo_relay.LLMRequestInterceptOutcome:
+        assert annotated is not None
+        extra = annotated.extra
+        annotated.extra = {**extra, "model_settings": {**extra["model_settings"], "temperature": 0.25}}
+        return nemo_relay.LLMRequestInterceptOutcome(llm_request, annotated)
+
+    nemo_relay.intercepts.register_llm_request("test_langchain_cool_down", 1, False, cool_down)
+    try:
+        nemo_relay_middleware.wrap_model_call(request, handler)
+    finally:
+        nemo_relay.intercepts.deregister_llm_request("test_langchain_cool_down")
+
+    seen_settings = seen_request["request"].model_settings
+    assert seen_settings == {"timeout": timeout, "temperature": 0.25}
+    assert seen_settings["timeout"] is timeout

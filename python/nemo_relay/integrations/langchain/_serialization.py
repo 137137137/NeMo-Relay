@@ -683,7 +683,7 @@ def model_request_to_payload(model_name: str | None, request: ModelRequest[Any])
     if model_name:
         payload["model"] = model_name
     if request.model_settings:
-        payload["model_settings"] = request.model_settings
+        payload["model_settings"] = _display(request.model_settings)
     if request.response_format is not None:
         payload["response_format"] = repr(request.response_format)
     if request.tools:
@@ -744,6 +744,13 @@ def _model_accepts_extra_headers(model: Any, model_settings: dict[str, Any]) -> 
     )
 
 
+def _restored_model_settings(edited: JsonObject, original: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: original[key] if key in original and same_json(item, _display(original[key])) else item
+        for key, item in edited.items()
+    }
+
+
 def payload_to_model_request(
     original: ModelRequest[Any],
     llm_request: LLMRequest,
@@ -767,8 +774,7 @@ def payload_to_model_request(
 
     model_settings = payload.get("model_settings")
     if isinstance(model_settings, dict):
-        # Using dict() to ensure we have a copy
-        model_settings_copy = dict(model_settings)
+        model_settings_copy = _restored_model_settings(model_settings, original.model_settings)
         extra_headers = model_settings_copy.get("extra_headers")
         extra_headers = dict(extra_headers) if isinstance(extra_headers, dict) else {}
         overrides["model_settings"] = model_settings_copy
