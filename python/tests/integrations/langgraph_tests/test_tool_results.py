@@ -78,3 +78,46 @@ def test_tool_wrappers_preserve_results_and_record_content(subscribed_events, us
     assert len(observations) == 1
     assert observations[0]["content"] == "tool answer"
     assert observations[0]["extra"].get("is_error") == (True if status == "error" else None)
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [(2**64, str(2**64)), (float("inf"), None)],
+    ids=["wide-int", "infinity"],
+)
+def test_tool_wrappers_keep_arguments_that_have_no_json_form(subscribed_events, use_async, value, shown):
+    from langchain_core.messages import ToolMessage
+    from langgraph.prebuilt.tool_node import ToolCallRequest
+
+    from nemo_relay.integrations.langgraph.tool_node import awrap_tool_call, wrap_tool_call
+
+    arguments = {"factor": value, "query": "rates"}
+    request = ToolCallRequest(
+        tool_call={"name": "scale", "args": dict(arguments), "id": "target"},
+        tool=MagicMock(),
+        state={},
+        runtime=MagicMock(),
+    )
+    seen: list[dict[str, Any]] = []
+
+    def handler(received):
+        seen.append(received.tool_call["args"])
+        return ToolMessage(content="scaled", tool_call_id="target")
+
+    async def ahandler(received):
+        return handler(received)
+
+    with nemo_relay.scope.scope("request", nemo_relay.ScopeType.Agent):
+        restored = asyncio.run(awrap_tool_call(request, ahandler)) if use_async else wrap_tool_call(request, handler)
+    nemo_relay.subscribers.flush()
+
+    assert isinstance(restored, ToolMessage)
+    assert restored.content == "scaled"
+    assert seen == [arguments]
+    event = next(
+        event
+        for event in subscribed_events
+        if isinstance(event, nemo_relay.ScopeEvent) and event.name == "scale" and event.scope_category == "start"
+    )
+    assert event.data == {"factor": shown, "query": "rates"}
