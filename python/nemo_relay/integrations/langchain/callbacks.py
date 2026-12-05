@@ -139,18 +139,12 @@ class NemoRelayCallbackHandler(BaseCallbackHandler):
 
             scope_metadata = metadata.copy() if metadata else {}
             scope_metadata["langchain_run_id"] = str(run_id)
-            prepared_inputs = _prepare_lc_payloads(inputs)
+            prepared_inputs = _prepare_input(inputs)
             with self._lock:
                 parent = self._scope_handles.get(parent_run_id) if parent_run_id is not None else None
                 if parent is None and parent_run_id is not None:
                     parent = _current_scope_handle()
-                handle = nemo_relay.scope.push(
-                    name,
-                    nemo_relay.ScopeType.Agent,
-                    handle=parent,
-                    input=prepared_inputs,
-                    metadata=scope_metadata,
-                )
+                handle = _push_scope(name, parent, prepared_inputs, scope_metadata)
                 self._scope_contexts[run_id] = _ScopeContext(contextvars.copy_context(), capture_thread_scope_stack())
                 self._scope_handles[run_id] = handle
         except Exception:
@@ -258,6 +252,41 @@ class NemoRelayCallbackHandler(BaseCallbackHandler):
                 return
             # Only once the stack has actually accepted the close.
             del self._completed[top.uuid]
+
+
+def _prepare_input(inputs: typing.Any) -> typing.Any:
+    try:
+        return _prepare_lc_payloads(inputs)
+    except Exception:
+        _logger.error("NeMo Relay: preparing scope input failed", exc_info=True)
+        return None
+
+
+def _push_scope(
+    name: str,
+    parent: nemo_relay.ScopeHandle | None,
+    inputs: typing.Any,
+    metadata: dict[str, typing.Any],
+) -> nemo_relay.ScopeHandle:
+    run_metadata = {"langchain_run_id": metadata["langchain_run_id"]}
+    for attempt_input, attempt_metadata in ((inputs, metadata), (None, metadata), (inputs, run_metadata)):
+        try:
+            return nemo_relay.scope.push(
+                name,
+                nemo_relay.ScopeType.Agent,
+                handle=parent,
+                input=attempt_input,
+                metadata=attempt_metadata,
+            )
+        except ValueError:
+            _logger.error("NeMo Relay: scope input or metadata has no Relay JSON form", exc_info=True)
+    return nemo_relay.scope.push(
+        name,
+        nemo_relay.ScopeType.Agent,
+        handle=parent,
+        input=None,
+        metadata=run_metadata,
+    )
 
 
 def _prepare_output(output: dict[str, typing.Any] | None) -> nemo_relay.Json | None:

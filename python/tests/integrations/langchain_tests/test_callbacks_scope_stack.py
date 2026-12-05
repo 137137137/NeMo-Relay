@@ -715,6 +715,76 @@ async def test_an_unserializable_output_does_not_strand_the_scope(
     assert nemo_relay.scope.get_handle().uuid == baseline.uuid
 
 
+def _cyclic_input() -> dict[str, object]:
+    cyclic: dict[str, object] = {}
+    cyclic["self"] = cyclic
+    return cyclic
+
+
+@pytest.mark.parametrize(
+    "value",
+    [datetime.datetime(2026, 1, 1), b"raw", 1 << 70, {1: "one"}, _cyclic_input()],
+    ids=["datetime", "bytes", "wide-int", "int-key", "cyclic"],
+)
+async def test_an_input_without_a_json_form_still_opens_the_scope(
+    handler: NemoRelayCallbackHandler,
+    subscribed_events: list[nemo_relay.Event],
+    caplog: pytest.LogCaptureFixture,
+    value: object,
+) -> None:
+    run_id = uuid4()
+    request = nemo_relay.scope.push("request", nemo_relay.ScopeType.Agent)
+
+    with caplog.at_level("ERROR"):
+        handler.on_chain_start({}, {"value": value}, run_id=run_id, name="A", metadata={"tenant": "acme"})
+
+    assert nemo_relay.scope.get_handle().name == "A"
+    assert any(record.levelname == "ERROR" for record in caplog.records)
+
+    _end(handler, run_id, "A")
+    assert handler._completed == {}
+    assert nemo_relay.scope.get_handle().uuid == request.uuid
+    nemo_relay.scope.pop(request)
+
+    await nemo_relay.subscribers.flush_async()
+    scope_start = next(
+        event
+        for event in subscribed_events
+        if isinstance(event, nemo_relay.ScopeEvent) and event.scope_category == "start" and event.name == "A"
+    )
+    assert scope_start.metadata == {"tenant": "acme", "langchain_run_id": str(run_id)}
+
+
+async def test_metadata_without_a_json_form_still_opens_the_scope(
+    handler: NemoRelayCallbackHandler,
+    subscribed_events: list[nemo_relay.Event],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_id = uuid4()
+    request = nemo_relay.scope.push("request", nemo_relay.ScopeType.Agent)
+
+    with caplog.at_level("ERROR"):
+        handler.on_chain_start(
+            {}, {"task": "A"}, run_id=run_id, name="A", metadata={"received_at": datetime.datetime(2026, 1, 1)}
+        )
+
+    assert nemo_relay.scope.get_handle().name == "A"
+    assert any(record.levelname == "ERROR" for record in caplog.records)
+
+    _end(handler, run_id, "A")
+    assert nemo_relay.scope.get_handle().uuid == request.uuid
+    nemo_relay.scope.pop(request)
+
+    await nemo_relay.subscribers.flush_async()
+    scope_start = next(
+        event
+        for event in subscribed_events
+        if isinstance(event, nemo_relay.ScopeEvent) and event.scope_category == "start" and event.name == "A"
+    )
+    assert scope_start.metadata == {"langchain_run_id": str(run_id)}
+    assert scope_start.data == {"task": "A"}
+
+
 async def test_output_past_nesting_limit_still_closes_the_scope(
     handler: NemoRelayCallbackHandler,
     caplog: pytest.LogCaptureFixture,
