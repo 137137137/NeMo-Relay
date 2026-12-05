@@ -492,7 +492,7 @@ pub(crate) fn gateway_headers(
     insert_header(
         &mut headers,
         "x-nemo-relay-session-metadata",
-        session_metadata,
+        session_metadata.map(ascii_json).as_deref(),
     )?;
     insert_header(
         &mut headers,
@@ -500,6 +500,23 @@ pub(crate) fn gateway_headers(
         gateway_mode.map(GatewayMode::as_arg),
     )?;
     Ok(headers)
+}
+
+fn ascii_json(value: &str) -> String {
+    use std::fmt::Write;
+
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_ascii() {
+            escaped.push(character);
+        } else {
+            let mut units = [0_u16; 2];
+            for unit in character.encode_utf16(&mut units) {
+                let _ = write!(escaped, "\\u{unit:04x}");
+            }
+        }
+    }
+    escaped
 }
 
 // Inserts one optional header after validating it is legal HTTP header text. Invalid values are

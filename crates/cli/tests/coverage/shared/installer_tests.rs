@@ -1151,3 +1151,17 @@ fn claude_generated_hooks_include_stop_failure() {
         "cmd --fail-open"
     );
 }
+
+#[test]
+fn session_metadata_header_carries_non_ascii_json() {
+    let metadata = r#"{"team":"café","owner":"José"}"#;
+    let headers = gateway_headers(None, Some(metadata), None).unwrap();
+    let value = headers.get("x-nemo-relay-session-metadata").unwrap();
+    let text = value
+        .to_str()
+        .expect("hook-forward and the gateway both read this header as visible ASCII");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(text).unwrap(),
+        serde_json::from_str::<serde_json::Value>(metadata).unwrap()
+    );
+}
