@@ -16,6 +16,7 @@ from langgraph.callbacks import GraphCallbackHandler, GraphInterruptEvent, Graph
 
 import nemo_relay
 from nemo_relay.integrations.langchain._serialization import _prepare_lc_payloads
+from nemo_relay.integrations.langchain._tool_codec import _display
 from nemo_relay.integrations.langchain.callbacks import NemoRelayCallbackHandler as LangChainNemoRelayCallbackHandler
 
 _logger = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ class NemoRelayCallbackHandler(LangChainNemoRelayCallbackHandler, GraphCallbackH
                 nemo_relay.scope.event(
                     name,
                     handle=handle,
-                    data=_prepare_lc_payloads(data),
+                    data=_display(_prepare_lc_payloads(data)),
                     metadata={"integration": "langgraph"},
                 )
         except Exception:

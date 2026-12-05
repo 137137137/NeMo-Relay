@@ -1209,3 +1209,40 @@ def test_tool_arguments_remain_json(use_async: bool, tag: str) -> None:
     assert seen == [args]
     assert isinstance(result, ToolMessage)
     assert result.content == "done"
+
+
+def test_interrupt_mark_keeps_a_payload_that_has_no_json_form(
+    subscribed_events: list[nemo_relay.Event],
+) -> None:
+    import datetime
+
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import interrupt
+
+    from nemo_relay.integrations.langgraph import configure_graph
+
+    deadline = datetime.datetime(2026, 12, 5, 9, 30, tzinfo=datetime.timezone.utc)
+
+    def approve(state: State) -> State:
+        interrupt({"question": "Approve refund?", "deadline": deadline, "receipt": b"\x89PNG", "tiers": {1: "gold"}})
+        return state
+
+    builder = StateGraph(cast(Any, State))
+    builder.add_node("approve", approve)
+    builder.add_edge(START, "approve")
+    builder.add_edge("approve", END)
+    graph = configure_graph(builder.compile(checkpointer=InMemorySaver()))
+
+    result = graph.invoke({"value": 1}, {"configurable": {"thread_id": str(uuid4())}})
+
+    assert result["__interrupt__"][0].value["deadline"] == deadline
+    nemo_relay.subscribers.flush()
+    marks = [event for event in subscribed_events if isinstance(event, nemo_relay.MarkEvent)]
+    assert [event.name for event in marks] == ["Graph Interrupt"]
+    assert marks[0].data["interrupts"][0]["value"] == {
+        "question": "Approve refund?",
+        "deadline": "2026-12-05T09:30:00Z",
+        "receipt": "iVBORw==",
+        "tiers": {"1": "gold"},
+    }
